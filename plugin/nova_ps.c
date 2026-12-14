@@ -1,0 +1,270 @@
+/* nova_ps: PS returns to Nova, the way HOME does on a Switch.
+ *
+ * Nova holds the system's PS lock so the shell leaves PS alone, but a real
+ * press never reaches an app's own controller reads. SceShell still sees it,
+ * and so does this plugin, loaded into SceShell by taiHEN:
+ *
+ *     *main
+ *     ur0:tai/nova_ps.suprx
+ *
+ * On a PS press while Nova is running it leaves Nova a note
+ * (ux0:data/nova/ps.tap), which Nova picks up within a third of a
+ * second.
+ *
+ * 1.1 (2026-09-26): and when a game ends (closed from LiveArea, crashed, or
+ * quit by itself), Nova comes back about 1.5 s later instead of leaving the
+ * player on LiveArea. It only ever launches Nova, and only when no app is
+ * running at all: a game suspended behind LiveArea (PS pressed) has not ended,
+ * and Nova suspended there (its "system home" path) means the player chose
+ * LiveArea. ux0:data/nova/return.off turns it off. On a Vita with the
+ * agent bridge, the bridge does this job and the plugin stands aside.
+ *
+ * 1.3 (2026-09-27): and the Vita starts in Nova (see boot_start).
+ *
+ * 1.4 (2026-11): PS keeps working when another plugin rewrites controller
+ * timestamps; Nova 1.9 installs and updates this file from Settings.
+ *
+ * 1.5 (2026-11): a short log of what happened at power-on (boot_log). */
+#include <taihen.h>
+#include <psp2/ctrl.h>
+#include <psp2/appmgr.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/threadmgr.h>
+
+static volatile int running = 1;
+static SceUID thread = -1;
+
+static int app_running(const char *tid) {
+    SceUID id = -1;
+    return sceAppMgrGetIdByName(&id, tid) >= 0 && id > 0;
+}
+
+static int vitaos_running(void) {
+    return app_running("NOVA00001") || app_running("MVZA00010");   /* the developer's build */
+}
+
+static int is_home(const char *t) {
+    return !sceClibStrncmp(t, "NOVA00001", 9) || !sceClibStrncmp(t, "MVZA00010", 9);
+}
+
+static int file_exists(const char *p) {
+    SceIoStat st;
+    return sceIoGetstat(p, &st) >= 0;
+}
+
+/* ---------- return to Nova when a game ends ---------- */
+
+#define TICK_MS 250
+static char armed[16];                /* title ID of the game whose end brings Nova back */
+static SceUID armed_pid;
+static int gone_ticks;
+
+/* The non-system app the shell lists as running: 1 with its title ID and pid.
+ * *home is set if Nova is among them. */
+static int running_game(char *tid, SceUID *pid, int *home) {
+    SceInt32 ids[8];
+    int n = sceAppMgrGetRunningAppIdListForShell(ids, 8), found = 0;
+    *home = 0;
+    for (int i = 0; i < n && i < 8; ++i) {
+        SceUID p = sceAppMgrGetProcessIdByAppIdForShell(ids[i]);
+        char name[32];
+        sceClibMemset(name, 0, sizeof(name));
+        if (p <= 0 || sceAppMgrGetNameById(p, name) < 0 || !name[0]) continue;
+        if (!sceClibStrncmp(name, "NPXS", 4)) continue;               /* Settings, Music: not games */
+        if (is_home(name)) { *home = 1; continue; }
+        sceClibStrncpy(tid, name, 15);
+        tid[15] = 0;
+        *pid = p;
+        found = 1;
+    }
+    return found;
+}
+
+/* A game suspended behind LiveArea can be missing from the running list (seen
+ * 2026-09-24), so an armed game has ended only when neither its title ID nor
+ * its pid resolves. A false "alive" only keeps Nova away. */
+static int still_alive(const char *tid, SceUID pid) {
+    char name[32];
+    if (app_running(tid)) return 1;
+    return pid > 0 && sceAppMgrGetNameById(pid, name) >= 0;
+}
+
+/* The agent bridge (developer Vitas) returns to Home itself. */
+static int bridge_loaded(void) {
+    tai_module_info_t info;
+    sceClibMemset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return taiGetModuleInfo("VitaAgentBridge", &info) >= 0;
+}
+
+static const char *home_tid(void) {
+    if (file_exists("ux0:app/NOVA00001/eboot.bin")) return "NOVA00001";
+    if (file_exists("ux0:app/MVZA00010/eboot.bin")) return "MVZA00010";
+    return 0;
+}
+
+/* The first URI launch after a game exits often only opens the target's
+ * LiveArea page; a second one starts it (learned on the agent bridge,
+ * 2026-09-19). Stops as soon as Nova, or anything else, is running. */
+static void launch_home(const char *home) {
+    char uri[48];
+    sceClibSnprintf(uri, sizeof(uri), "psgm:play?titleid=%s", home);
+    for (int attempt = 0; attempt < 2 && running; ++attempt) {
+        if (!app_running(home)) sceAppMgrLaunchAppByUri(0xFFFFF, uri);
+        for (int i = 0; i < (attempt ? 20 : 6) && running; ++i) {
+            sceKernelDelayThread(TICK_MS * 1000);
+            char t[16];
+            SceUID p;
+            int h;
+            if (app_running(home) || running_game(t, &p, &h)) return;
+        }
+    }
+}
+
+/* 1.2: back to wherever the game was started from. Nova marks its own
+ * launches (confirm.req, written just before it launches a game); a game
+ * started from its bubble ends on LiveArea as it always did. With no bridge
+ * to consume the flag, the plugin takes it itself. */
+#define LAUNCH_FLAG "ux0:data/nova/confirm.req"
+static SceUInt64 home_launch_at;
+static int armed_from_home;
+
+static void return_tick(void) {
+    char tid[16];
+    SceUID pid = -1;
+    int home;
+    if (!bridge_loaded() && file_exists(LAUNCH_FLAG)) {
+        home_launch_at = sceKernelGetSystemTimeWide();
+        sceIoRemove(LAUNCH_FLAG);
+    }
+    if (running_game(tid, &pid, &home)) {
+        if (sceClibStrncmp(armed, tid, 16)) {
+            sceClibMemcpy(armed, tid, sizeof(armed));
+            armed_from_home = home_launch_at && sceKernelGetSystemTimeWide() - home_launch_at < 90ull * 1000 * 1000;
+        }
+        armed_pid = pid;
+        gone_ticks = 0;
+        return;
+    }
+    if (home) { armed[0] = 0; gone_ticks = 0; return; }     /* Nova is up, or the player parked it */
+    if (!armed[0]) return;
+    if (still_alive(armed, armed_pid)) { gone_ticks = 0; return; }
+    /* 1.5 s with nothing running; RetroFlow's PSP launcher hands over to
+     * Adrenaline, so give that one longer. */
+    int settle = sceClibStrncmp(armed, "RETROLNCR", 9) ? 6 : 24;
+    if (++gone_ticks < settle) return;
+    armed[0] = 0;
+    gone_ticks = 0;
+    const char *h = home_tid();
+    if (!h || !armed_from_home || file_exists("ux0:data/nova/return.off") || bridge_loaded()) return;
+    launch_home(h);
+}
+
+static int watch(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    unsigned int was = 0, loops = 0;
+    SceUInt64 last_ts = 0;
+    SceCtrlData pads[16];
+    while (running) {
+        sceKernelDelayThread(50 * 1000);
+        if (++loops % (TICK_MS / 50) == 0) return_tick();
+        int n = sceCtrlPeekBufferPositive2(0, pads, 16);
+        if (n <= 0) continue;
+        unsigned int down = 0;
+        int fresh = 0;
+        for (int i = 0; i < n; ++i) {
+            if (pads[i].timeStamp <= last_ts) continue;
+            last_ts = pads[i].timeStamp;
+            down |= pads[i].buttons & 0x10000;
+            fresh = 1;
+        }
+        /* 1.4: timestamps that stop moving forward (another controller plugin
+         * rewriting them) must not make PS go dead: use the newest sample. */
+        if (!fresh) {
+            if (pads[n - 1].timeStamp < last_ts) last_ts = pads[n - 1].timeStamp;
+            down = pads[n - 1].buttons & 0x10000;
+        }
+        if (down && !was && vitaos_running()) {
+            SceUID fd = sceIoOpen("ux0:data/nova/ps.tap", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+            if (fd >= 0) { sceIoWrite(fd, "1", 1); sceIoClose(fd); }
+        }
+        was = pads[n - 1].buttons & 0x10000;
+    }
+    return sceKernelExitDeleteThread(0);
+}
+
+/* ---------- 1.3: start in Nova ----------
+ * About 15 s after the Vita starts (the shell has settled), open Nova, so the
+ * bubbles are only ever seen by choice. Retries for two minutes: a launch
+ * behind the lock screen, or one that stops on Nova's LiveArea page, does
+ * not always take the first time. Off with ux0:data/nova/user/boot.off
+ * (Settings > Nova > Start at boot); holding L at power-on skips every
+ * plugin, this one included. Never over an app that is already running. */
+#define BOOT_OFF "ux0:data/nova/user/boot.off"
+static SceUID boot_thread = -1;
+
+static int any_app_running(void) {
+    char t[16];
+    SceUID p;
+    int h;
+    return vitaos_running() || running_game(t, &p, &h);
+}
+
+/* 1.5: what happened at power-on, in ux0:data/nova/boot.log (the last
+ * boot only, a few short lines with roughly the seconds since the system started
+ * (microseconds >> 20: no 64-bit division without the C runtime)). When
+ * "it did not open at power-on" is reported, this says why: switched off,
+ * something else already running, or the launches not taking. */
+#define BOOT_LOG "ux0:data/nova/boot.log"
+static void boot_log(const char *what, const char *tid, int v, int fresh) {
+    char line[96];
+    int n = sceClibSnprintf(line, sizeof(line), "%3u s  %s %s %08X\n",
+                            (unsigned int)(sceKernelGetSystemTimeWide() >> 20), what, tid ? tid : "-", v);
+    SceUID fd = sceIoOpen(BOOT_LOG, SCE_O_WRONLY | SCE_O_CREAT | (fresh ? SCE_O_TRUNC : SCE_O_APPEND), 0666);
+    if (fd >= 0) { sceIoWrite(fd, line, n); sceIoClose(fd); }
+}
+
+static int boot_start(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    boot_log("plugin 1.5 loaded", 0, 0, 1);
+    sceKernelDelayThread(15 * 1000 * 1000);
+    for (int attempt = 0; attempt < 12 && running; ++attempt) {
+        char t[16] = "";
+        SceUID p = -1;
+        int h_up = 0;
+        if (file_exists(BOOT_OFF)) { boot_log("off in Settings", 0, attempt, 0); break; }
+        if (vitaos_running()) { boot_log("Nova already running", 0, attempt, 0); break; }
+        if (running_game(t, &p, &h_up)) { boot_log("another app is running:", t, attempt, 0); break; }
+        if (bridge_loaded()) { boot_log("agent bridge loaded: it opens Home itself", 0, attempt, 0); break; }
+        const char *h = home_tid();
+        if (!h) { boot_log("Nova is not installed", 0, attempt, 0); break; }
+        boot_log("launching", h, attempt, 0);
+        launch_home(h);
+        if (vitaos_running()) { boot_log("Nova is up:", app_running("NOVA00001") ? "NOVA00001" : "MVZA00010", attempt, 0); break; }
+        if (running_game(t, &p, &h_up)) boot_log("launch did not take; now running:", t, attempt, 0);
+        else boot_log("launch did not take (lock screen?)", 0, attempt, 0);
+        sceKernelDelayThread(10 * 1000 * 1000);
+    }
+    return sceKernelExitDeleteThread(0);
+}
+
+void _start() __attribute__((weak, alias("module_start")));
+int module_start(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    thread = sceKernelCreateThread("nova_ps", watch, 0x10000100, 0x2000, 0, 0, NULL);
+    if (thread >= 0) sceKernelStartThread(thread, 0, NULL);
+    boot_thread = sceKernelCreateThread("vitaos_boot", boot_start, 0x10000100, 0x4000, 0, 0, NULL);
+    if (boot_thread >= 0) sceKernelStartThread(boot_thread, 0, NULL);
+    return SCE_KERNEL_START_SUCCESS;
+}
+
+int module_stop(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    running = 0;
+    if (thread >= 0) { SceUInt timeout = 500 * 1000; sceKernelWaitThreadEnd(thread, NULL, &timeout); }
+    if (boot_thread >= 0) { SceUInt timeout = 500 * 1000; sceKernelWaitThreadEnd(boot_thread, NULL, &timeout); }
+    return SCE_KERNEL_STOP_SUCCESS;
+}
