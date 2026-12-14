@@ -6,6 +6,18 @@ project(vitaos C)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2 -std=gnu11")
+# Paths inside the program (assert messages, __FILE__) the same wherever it is
+# built: a different checkout path shifts segment sizes, and vita-elf-create
+# then failed on GitHub ("segment 1 overlaps") while a local build passed.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
+# vita-elf-create needs ~4.7 KB free after the code segment, before the data
+# segment (which starts at the next 64 KB boundary). When the code happens to end
+# just short of a boundary it fails with "segment 1 overlaps": change NOVA_PAD
+# (bytes of padding at the end of the code, src/nova.c) until it links.
+if(NOT DEFINED NOVA_PAD)
+  set(NOVA_PAD 4096)
+endif()
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DNOVA_PAD=${NOVA_PAD}")
 # Same system-program attribute as Arcade Hub: needed for taiLoadStartKernelModule.
 set(VITA_MAKE_FSELF_FLAGS "${VITA_MAKE_FSELF_FLAGS} -a 0x2200000000000101")
 

@@ -25,6 +25,11 @@
 #include "nova.h"
 #define WHITE RGBA8(255, 255, 255, 255)
 
+/* Room at the end of the code segment for vita-elf-create (see CMakeLists.txt). */
+#ifdef NOVA_PAD
+__attribute__((used)) const unsigned char nova_pad[NOVA_PAD] = {1};
+#endif
+
 #define USER "ux0:data/nova/user/"
 #define PROFILES USER "profiles.txt"
 #define CURRENT USER "profile.txt"
