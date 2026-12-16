@@ -864,6 +864,19 @@ int main(void) {
             ui_end_frame();
             continue;
         }
+        {                                            /* Nova: a game card put in or taken out */
+            static int card_tick;
+            static char card[12] = "?";
+            if (++card_tick >= 180) {
+                card_tick = 0;
+                char now[12];
+                library_card_id(now, sizeof(now));
+                if (strcmp(now, card)) {
+                    if (card[0] != '?') library_rescan_wanted = 1;
+                    snprintf(card, sizeof(card), "%s", now);
+                }
+            }
+        }
         if (library_rescan_wanted) {                 /* Apps > Show in Play */
             library_rescan_wanted = 0;
             library_rescan_quiet();

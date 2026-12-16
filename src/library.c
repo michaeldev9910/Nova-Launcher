@@ -654,10 +654,14 @@ static void scan_psp(void) {
     }
 }
 
+static void sfo_title_at(const char *path, char *out, int max);
 static void sfo_title(const char *tid, char *out, int max) {
-    out[0] = 0;
     char path[96];
     snprintf(path, sizeof(path), "ux0:app/%s/sce_sys/param.sfo", tid);
+    sfo_title_at(path, out, max);
+}
+static void sfo_title_at(const char *path, char *out, int max) {
+    out[0] = 0;
     static unsigned char buf[16 * 1024];
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) return;
@@ -828,6 +832,19 @@ static int is_game_app(const char *store, const char *tid) {
     return store_says_game(store, tid);
 }
 
+static int exists_row(const char *tid) {
+    for (int i = 0; i < nrows; ++i) if (rows[i].sys == VITA && !strcmp(rows[i].a1, tid)) return 1;
+    return 0;
+}
+
+/* The title ID of the game card in the slot, or "" (Nova: watched from main.c). */
+void library_card_id(char *out, int max) {
+    out[0] = 0;
+    List card = list_dir("gro0:app");
+    for (int i = 0; i < card.n; ++i) if (strlen(card.names[i]) == 9) { snprintf(out, max, "%s", card.names[i]); break; }
+    list_free(&card);
+}
+
 static void scan_vita(void) {
     char *store = NULL;
     SceUID fd = sceIoOpen("ux0:data/nova/store/apps.json", SCE_O_RDONLY, 0);
@@ -853,6 +870,21 @@ static void scan_vita(void) {
     }
     list_free(&l);
     free(store);
+    /* Nova: the game card in the slot (gro0:app). Its icon and picture are the
+     * system's decrypted copies in ur0:appmeta; it starts like any game. */
+    List card = list_dir("gro0:app");
+    for (int i = 0; i < card.n; ++i) {
+        const char *tid = card.names[i];
+        if (strlen(tid) != 9 || exists_row(tid)) continue;     /* already installed on the card */
+        char title[160], sfo[96], icon[96], pic[96];
+        snprintf(sfo, sizeof(sfo), "gro0:app/%s/sce_sys/param.sfo", tid);
+        sfo_title_at(sfo, title, sizeof(title));
+        if (!title[0]) continue;
+        snprintf(icon, sizeof(icon), "ur0:appmeta/%s/icon0.png", tid);
+        snprintf(pic, sizeof(pic), "ur0:appmeta/%s/pic0.png", tid);
+        add(VITA, title, "app", tid, "", icon, pic);
+    }
+    list_free(&card);
 }
 
 /* ---------- output ---------- */

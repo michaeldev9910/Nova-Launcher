@@ -29,4 +29,5 @@ int library_bubble_target(const char *tid, char *out, int max);
 
 int library_bubble_for(const char *game_path, char *tid_out);   /* tid_out: 10 bytes */
 
+void library_card_id(char *out, int max);   /* the game card in the slot, or "" */
 #endif
