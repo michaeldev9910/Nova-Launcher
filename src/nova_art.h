@@ -7,4 +7,6 @@ int nova_art_fetch(volatile int *done, volatile int *got);                      
 int nova_art_has_key(void);
 void nova_art_index_load(void);     /* before nova_art_find: one file read */
 void nova_art_reindex(void);
+int nova_art_key_state(char *shown, int max, char *full, int fmax);   /* 2 Nova, 1 MyShell, 0 none */
+int nova_art_set_key(const char *key);
 #endif

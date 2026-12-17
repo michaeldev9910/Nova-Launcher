@@ -46,9 +46,10 @@ Nova se instala aparte (título `NOVA00001`) y guarda sus datos en `ux0:data/nov
 
 1. Crea una cuenta en [steamgriddb.com](https://www.steamgriddb.com) (vale iniciar sesión con Steam).
 2. Ve a **Perfil → Preferences → API** y pulsa **Generate API Key**.
-3. Guarda la clave, en una sola línea, en `ux0:data/nova/user/steamgriddb.key`.
+3. En Nova, ve a **△ Menú → Ajustes → Clave de SteamGridDB**, pulsa ✕ y escríbela o pégala con el teclado de la Vita.
+   Nova la guarda en `ux0:data/nova/user/steamgriddb.key` y empieza a descargar las imágenes.
    Si ya la tienes puesta en MyShell, Nova la usa sola y puedes saltarte este paso.
-4. En Nova, ve a **△ Menú → Descargar carátulas**, o espera unos segundos: la primera vez las descarga solo.
+4. Para volver a buscarlas más tarde: **△ Menú → Descargar carátulas**.
 
 Para los juegos retro, Nova busca por el nombre del archivo, y traduce los nombres en español de los Pokémon originales (Esmeralda → Emerald…).
 

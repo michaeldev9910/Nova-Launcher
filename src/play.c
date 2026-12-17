@@ -1816,7 +1816,10 @@ static void nova_menu_frame(System *S, const Input *in, unsigned int pressed) {
 /* ---------- Settings, Nova's own ---------- */
 static const int ACC_ORDER[] = {6, 7, 3, 8, 4, 5, 0, 1, 2};      /* white red orange yellow green teal blue purple pink */
 static void nova_settings_frame(const Input *in, unsigned int pressed) {
-    enum { S_ACCENT, S_BGART, S_LAYOUT, S_WHO, S_BOOT, S_LANG, S_TEXT, S_BRIGHT, S_VOL, S_RESCAN, S_ART, S_ADV, S_ABOUT, S_N };
+    enum { S_ACCENT, S_BGART, S_LAYOUT, S_WHO, S_BOOT, S_KEY, S_LANG, S_TEXT, S_BRIGHT, S_VOL, S_RESCAN, S_ART, S_ADV, S_ABOUT, S_N };
+    static int key_state = -1;
+    static char key_shown[24];
+    if (key_state < 0 || nanim == 0) key_state = nova_art_key_state(key_shown, sizeof(key_shown), NULL, 0);
     static int boot_on = -1;
     if (boot_on < 0 || nanim == 0) { SysintState st; boot_on = sysint_state(&st); }
     if (pressed & SCE_CTRL_UP) nset_sel = (nset_sel + S_N - 1) % S_N;
@@ -1840,6 +1843,17 @@ static void nova_settings_frame(const Input *in, unsigned int pressed) {
     default:
         if (!(pressed & SCE_CTRL_CROSS)) break;
         if (nset_sel == S_BOOT) { settings_plugin_action(); SysintState st; boot_on = sysint_state(&st); }
+        if (nset_sel == S_KEY) {                  /* type or paste the SteamGridDB key with the Vita keyboard */
+            char k[64];
+            nova_art_key_state(NULL, 0, k, sizeof(k));
+            if (ui_ask_text(tr("SteamGridDB API key"), k, sizeof(k))) {
+                if (nova_art_set_key(k)) {
+                    key_state = nova_art_key_state(key_shown, sizeof(key_shown), NULL, 0);
+                    if (key_state) { ui_toast(tr("Key saved: downloading the art"), C_OK); settings_run_art(); }
+                    else ui_toast(tr("Key removed"), C_ACCENT);
+                } else ui_toast(tr("That doesn't look like a SteamGridDB key"), C_BAD);
+            }
+        }
         if (nset_sel == S_RESCAN) settings_run_rescan();
         if (nset_sel == S_ART) settings_run_art();
         if (nset_sel == S_ADV) { nscreen = NS_NONE; wants_tab = PLAY_TO_SETTINGS; return; }
@@ -1858,13 +1872,16 @@ static void nova_settings_frame(const Input *in, unsigned int pressed) {
     snprintf(v[S_WHO], 48, "%s", nova_who_at_start() ? tr("Yes") : tr("No"));
     snprintf(v[S_LANG], 48, "%s", lang_name(lang_choice()));
     snprintf(v[S_BOOT], 48, "%s", boot_on ? tr("Yes") : tr("No"));
+    if (key_state == 2) snprintf(v[S_KEY], 48, "%s", key_shown);
+    else if (key_state == 1) snprintf(v[S_KEY], 48, "%s %s", tr("MyShell's"), key_shown);
+    else snprintf(v[S_KEY], 48, "%s", tr("None"));
     snprintf(v[S_TEXT], 48, "%s", text_large() ? tr("Yes") : tr("No"));
     snprintf(v[S_BRIGHT], 48, "%d%%", (int)(settings_brightness() * 100 + 0.5f));
     snprintf(v[S_VOL], 48, "%d / 30", (int)(settings_volume() * 30 + 0.5f));
-    const char *k[S_N] = {tr("Accent colour"), tr("Game picture behind"), tr("Games view"), tr("Who's playing? at start"), tr("Open Nova at power-on"), tr("Language"),
+    const char *k[S_N] = {tr("Accent colour"), tr("Game picture behind"), tr("Games view"), tr("Who's playing? at start"), tr("Open Nova at power-on"), tr("SteamGridDB key"), tr("Language"),
                           tr("Large text"), tr("Brightness"), tr("Volume"), tr("Find new games"), tr("Download box art"),
                           tr("More system settings"), tr("About Nova")};
-    int rows_top = 72, rh = 33, visible = 12;
+    int rows_top = 72, rh = 33, visible = 13;
     int first = nset_sel - visible + 1 > 0 ? nset_sel - visible + 1 : 0;
     for (int i = first; i < S_N && i < first + visible; ++i) {
         int y = rows_top + (i - first) * rh;

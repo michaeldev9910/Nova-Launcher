@@ -431,3 +431,38 @@ int nova_art_fetch(volatile int *done, volatile int *got) {
     nova_art_reindex();                                 /* the next start reads one file */
     return 0;
 }
+
+/* ---------- the key, for Settings ---------- */
+static int read_one(const char *path, char *k, int max) {
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    int n = sceIoRead(fd, k, max - 1);
+    sceIoClose(fd);
+    if (n < 0) n = 0;
+    k[n] = 0;
+    while (n > 0 && (k[n - 1] == '\n' || k[n - 1] == '\r' || k[n - 1] == ' ')) k[--n] = 0;
+    return n >= 16;
+}
+/* 2: Nova's own key, 1: MyShell's, 0: none. `shown` gets "••••1a2b". */
+int nova_art_key_state(char *shown, int max, char *full, int fmax) {
+    char k[64];
+    int st = read_one(KEY_NOVA, k, sizeof(k)) ? 2 : read_one(KEY_MYSHELL, k, sizeof(k)) ? 1 : 0;
+    if (shown) snprintf(shown, max, st ? "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2%s" : "", st ? k + strlen(k) - 4 : "");
+    if (full) snprintf(full, fmax, "%s", st == 2 ? k : "");
+    return st;
+}
+/* Saves the key typed in Settings ("" removes it). 1 when it looks like a key. */
+int nova_art_set_key(const char *key) {
+    char k[64];
+    int n = 0;
+    for (const char *c = key; *c && n < (int)sizeof(k) - 1; ++c) if (!isspace((unsigned char)*c)) k[n++] = *c;
+    k[n] = 0;
+    if (!n) { sceIoRemove(KEY_NOVA); return 1; }
+    if (n < 16) return 0;
+    sceIoMkdir("ux0:data/nova/user", 0777);
+    SceUID fd = sceIoOpen(KEY_NOVA, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return 0;
+    sceIoWrite(fd, k, n);
+    sceIoClose(fd);
+    return 1;
+}
